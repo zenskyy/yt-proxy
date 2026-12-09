@@ -1,0 +1,127 @@
+<script>
+// Load hls.js for HLS streams
+const hlsScript = document.createElement("script");
+hlsScript.src = "https://cdn.jsdelivr.net/npm/hls.js@latest/dist/hls.min.js";
+hlsScript.onload = () => { window.hlsLoaded = true; };
+document.head.appendChild(hlsScript);
+
+let currentHls = null;
+
+function fmtDuration(s) {
+  if (!s) return "";
+  s = parseInt(s);
+  if (isNaN(s)) return "";
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+  return (h ? h + ":" + String(m).padStart(2,"0") : m) + ":" + String(sec).padStart(2,"0");
+}
+
+function fmtViews(n) {
+  if (!n) return "0";
+  if (n >= 1e6) return (n / 1e6).toFixed(1) + "M";
+  if (n >= 1e3) return (n / 1e3).toFixed(1) + "K";
+  return n.toString();
+}
+
+async function search(q) {
+  const results = document.getElementById("results");
+  const status = document.getElementById("status");
+  const playerView = document.getElementById("player-view");
+  playerView.style.display = "none";
+  results.style.display = "grid";
+  status.innerHTML = '<div class="spinner"></div>Searching...';
+  results.innerHTML = "";
+
+  try {
+    const res = await fetch(`/api/search?q=${encodeURIComponent(q)}`);
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const data = await res.json();
+    status.textContent = "";
+
+    const items = (data.items || []).filter(v => v.type === "stream" || v.type === undefined);
+    if (!items.length) {
+      status.textContent = "No results found.";
+      return;
+    }
+
+    items.forEach(v => {
+      const card = document.createElement("div");
+      card.className = "card";
+      card.innerHTML = `
+        <div class="thumb-wrap">
+          <img src="${v.thumbnail || ''}" loading="lazy" alt="">
+          <span class="duration">${fmtDuration(v.duration)}</span>
+        </div>
+        <div class="card-body">
+          <h3>${v.title || "Untitled"}</h3>
+          <div class="card-meta"><span class="channel">${v.uploader || ""}</span> &middot; ${fmtViews(v.views)} views</div>
+        </div>`;
+      card.addEventListener("click", () => playVideo(v.videoId));
+      results.appendChild(card);
+    });
+  } catch (e) {
+    status.innerHTML = `<span class="error-msg">Error: ${e.message}</span>`;
+  }
+}
+
+async function playVideo(id) {
+  const playerView = document.getElementById("player-view");
+  const frame = document.getElementById("player-frame");
+  document.getElementById("results").style.display = "none";
+  const status = document.getElementById("status");
+  playerView.style.display = "block";
+  status.textContent = "";
+
+  // Destroy previous player
+  if (currentHls) { currentHls.destroy(); currentHls = null; }
+  frame.innerHTML = '<div class="spinner" style="margin:40px auto"></div>';
+
+  try {
+    const res = await fetch(`/api/watch?id=${id}`);
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const data = await res.json();
+
+    const video = document.createElement("video");
+    video.controls = true;
+    video.style.width = "100%";
+    video.style.height = "100%";
+    video.style.background = "#000";
+    video.style.borderRadius = "16px";
+    frame.innerHTML = "";
+    frame.appendChild(video);
+
+    if (data.hls) {
+      // Use HLS for adaptive streaming
+      if (window.Hls && Hls.isSupported()) {
+        currentHls = new Hls();
+        currentHls.loadSource(data.hls);
+        currentHls.attachMedia(video);
+      } else if (video.canPlayType("application/vnd.apple.mpegurl")) {
+        video.src = data.hls;
+      }
+    } else if (data.streamUrl) {
+      video.src = data.streamUrl;
+    } else {
+      // Fallback: try the first video format
+      const fmt = data.videoStreams?.[0]?.url;
+      if (fmt) video.src = fmt;
+      else { frame.innerHTML = '<p style="padding:40px;color:#888">No stream available</p>'; return; }
+    }
+
+    video.play().catch(() => {});
+  } catch (e) {
+    frame.innerHTML = `<p style="padding:40px;color:#e87070">Failed to load: ${e.message}</p>`;
+  }
+}
+
+document.getElementById("back-btn").addEventListener("click", () => {
+  if (currentHls) { currentHls.destroy(); currentHls = null; }
+  document.getElementById("player-view").style.display = "none";
+  document.getElementById("results").style.display = "grid";
+});
+
+document.getElementById("search-form").addEventListener("submit", e => {
+  e.preventDefault();
+  const q = document.getElementById("search-input").value.trim();
+  if (q) search(q);
+});
+</script>    
